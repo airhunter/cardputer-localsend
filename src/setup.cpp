@@ -1,0 +1,249 @@
+// 设备名称、配网和 TF 卡操作。Arduino 的启动入口 setup() 在 main.cpp 中。
+
+#include "setup.h"
+#include "ui.h"
+#include <Preferences.h>
+#include <SD.h>
+#include <SPI.h>
+#include <WiFi.h>
+#include <algorithm>
+#include <esp_random.h>
+#include <iterator>
+
+using std::string;
+using std::vector;
+
+namespace {
+// 沿用 LocalSend 中文版的“形容词 + 的 + 水果”形式。短词便于在小屏上完整显示。
+string randomAlias(const string& current = {}, const string& previous = {}) {
+    static constexpr const char* adjectives[] = {
+        "开心", "勇敢", "温柔", "好奇", "安静", "灵巧", "快乐", "悠闲",
+        "会飞", "慢热", "迷你", "害羞", "机灵", "优雅", "勤快", "淘气",
+        "聪明", "热情", "神秘", "自在", "酷酷", "圆圆", "闪亮", "幸运",
+        "友善", "活泼", "清醒", "随和", "可爱", "调皮", "淡定", "自由"
+    };
+    static constexpr const char* fruits[] = {
+        "苹果", "西瓜", "草莓", "葡萄", "蓝莓", "芒果", "樱桃", "香蕉",
+        "橘子", "菠萝", "柠檬", "蜜桃", "椰子", "荔枝", "柚子", "石榴",
+        "山竹", "杨桃", "雪梨", "桂圆", "金桔", "青梅", "杨梅", "木瓜",
+        "榴莲", "橙子", "莲雾", "桑葚", "火龙果", "猕猴桃", "百香果", "哈密瓜"
+    };
+    constexpr size_t count = std::size(adjectives) * std::size(fruits);
+    size_t i = esp_random() % count;
+    // 避开当前名称和上次候选，即使随机数重复也能换一个。
+    for (;;) {
+        string name = string(adjectives[i / std::size(fruits)]) + "的" + fruits[i % std::size(fruits)];
+        if (name != current && name != previous) return name;
+        i = (i + 1) % count;
+    }
+}
+
+bool join(const string& ssid, const string& password) {
+    ui::screen("正在连接 Wi-Fi", {ssid}, "最多等待 15 秒");
+    WiFi.begin(ssid.c_str(), password.empty() ? nullptr : password.c_str());
+    const auto started = millis();
+    // 连上接入点后还要等到分配了 IP 地址，才能启动局域网服务。
+    while (millis()-started < 15000) {
+        if (WiFi.status() == WL_CONNECTED && WiFi.localIP() != IPAddress()) return true;
+        delay(100);
+    }
+    WiFi.disconnect();
+    ui::notice("连接失败", {"请检查密码和信号", "仅支持 2.4 GHz Wi-Fi"}, true);
+    return false;
+}
+
+// 密码只接收可打印的 ASCII 字符。Tab 切换显示方式，内容为空时按删除键返回网络列表。
+bool passwordFor(const string& ssid, string& pass) {
+    bool show = false;
+    ui::passwordPrompt(ssid);
+    while (true) {
+        ui::passwordInput(pass, show);
+        char k;
+        do { delay(10); k = ui::key(); } while (!k);
+        if (k == '\n') return true;
+        if (k == ui::escape) return false;
+        if (k == '\t') show = !show;
+        if (k == '\b') {
+            if (pass.empty()) return false;
+            pass.pop_back();
+        }
+        if (k >= ' ' && k < 127 && pass.size() < 63) pass += k;
+    }
+}
+}  // namespace
+
+string deviceAlias() {
+    // 名称单独保存在 NVS，不影响已有证书、指纹和 Wi-Fi 凭据。
+    Preferences prefs;
+    bool storage = prefs.begin("ls-adv", false);
+    string name = storage ? prefs.getString("alias").c_str() : "";
+    if (!name.empty()) return name;
+    name = randomAlias();
+    if (!storage || prefs.putString("alias", name.c_str()) != name.size())
+        ui::notice("名称未保存", {"本次仍可使用", "重启后可能更换名称"}, true);
+    return name;
+}
+
+bool changeAlias(string& current, const string& id, bool secure) {
+    string candidate;
+    for (;;) {
+        candidate = randomAlias(current, candidate);
+        char k = ui::namePrompt(current, candidate, id, secure);
+        if (k == 'r') continue;
+        if (k != '\n') return false;
+        // 预览期间不写 Flash。只有按 Enter 且保存成功后才更改对外通告的名称。
+        Preferences prefs;
+        if (!prefs.begin("ls-adv", false) || prefs.putString("alias", candidate.c_str()) != candidate.size()) {
+            ui::notice("名称未保存", {"已保留原名称"}, true);
+            return false;
+        }
+        current = candidate;
+        return true;
+    }
+}
+
+WifiResult connectWifi(bool trySaved) {
+    // 从主页打开列表只扫描，等选好网络并提交密码后再切换。
+    const bool online = WiFi.status() == WL_CONNECTED;
+    if (!online) {
+        WiFi.persistent(false);
+        WiFi.mode(WIFI_STA);
+        WiFi.setAutoReconnect(false);
+        WiFi.disconnect();
+    }
+    // NVS 是断电后仍保留的存储区。应用在 ls-adv 下用换行符分隔一组网络名和密码。
+    Preferences prefs;
+    bool storage = prefs.begin("ls-adv", false);
+    string saved = storage ? prefs.getString("wifi").c_str() : "";
+    auto split = saved.find('\n');
+    if (split == string::npos) saved.clear();
+    if (trySaved && !online && !saved.empty() && join(saved.substr(0, split), saved.substr(split+1)))
+        return WifiResult::Connected;
+    // 只在真正切换时暂存当前连接，便于新网络连接失败后返回「仅本次」使用的网络。
+    string previousSsid, previousPassword;
+    auto cancel = [&]() {
+        if (WiFi.status() == WL_CONNECTED) return WifiResult::Unchanged;
+        if (!previousSsid.empty() && join(previousSsid, previousPassword)) return WifiResult::Connected;
+        return WifiResult::Offline;
+    };
+    for (;;) {
+        ui::screen("选择 Wi-Fi", {"正在扫描 2.4 GHz 网络..."}, "Esc 返回");
+        int count = WiFi.scanNetworks(true);
+        // 扫描过程中也读取按键。等驱动完成这一轮再释放扫描结果，避免与下一轮冲突。
+        bool cancelled = false;
+        while (count == WIFI_SCAN_RUNNING) {
+            char k = ui::key();
+            if (k == ui::escape || k == '\x60') cancelled = true;
+            delay(10);
+            count = WiFi.scanComplete();
+        }
+        if (cancelled) {
+            WiFi.scanDelete();
+            return cancel();
+        }
+        // names 和 open 的下标一一对应。同名网络只列一次，跳过隐藏网络和含分隔符的名称。
+        vector<string> names;
+        vector<bool> open;
+        for (int i = 0; i < count && names.size() < 32; ++i) {
+            string name(WiFi.SSID(i).c_str());
+            if (name.empty() || name.find_first_of("\r\n") != string::npos ||
+                std::find(names.begin(), names.end(), name) != names.end()) continue;
+            names.push_back(name);
+            open.push_back(WiFi.encryptionType(i) == WIFI_AUTH_OPEN);
+        }
+        WiFi.scanDelete();
+        // 记下真实网络的数量，后面追加的菜单项没有对应的加密状态。
+        const int networks = names.size();
+        names.push_back("[重新扫描]  Del");
+        if (!saved.empty()) names.push_back("[忘记已保存的网络]");
+        int index = 0;
+        while (true) {
+            index = ui::choose("选择 Wi-Fi", names, index, "2.4 GHz", networks);
+            if (index < 0) return cancel();
+            if (index == networks) break;
+            if (index > networks) {
+                if (prefs.remove("wifi")) {
+                    saved.clear();
+                    names.pop_back();
+                }
+                continue;
+            }
+            const string& ssid = names[index];
+            string password;
+            // 取消输密码时复用列表和光标位置，不再重新扫描。
+            if (!open[index] && !passwordFor(ssid, password)) continue;
+            if (WiFi.status() == WL_CONNECTED) {
+                previousSsid = WiFi.SSID().c_str();
+                previousPassword = WiFi.psk().c_str();
+                if (!WiFi.disconnect(false, false, 1000)) {
+                    ui::notice("未能切换网络", {"请稍后再试"}, true);
+                    return cancel();
+                }
+            }
+            if (!join(ssid, password)) continue;
+            // 验证连接成功并征得同意后才替换旧记录。选择仅本次使用会保留原来的凭据。
+            if (storage && saved != ssid+"\n"+password && ui::confirm("记住此网络？",
+                {ssid, open[index] ? "开放网络，无需密码" : "密码将明文保存在本机",
+                 saved.empty() ? "下次开机时自动连接" : "将替换之前保存的网络"}, "保存", "仅本次")) {
+                if (!prefs.putString("wifi", (ssid+"\n"+password).c_str()))
+                    ui::notice("未能保存网络", {"仍可继续使用"}, true);
+            }
+            return WifiResult::Connected;
+        }
+    }
+}
+
+bool mountCard() {
+    // Cardputer ADV 的 TF 卡使用 SPI，引脚依次为时钟、数据输入、数据输出和片选。
+    SPI.begin(40, 39, 14, 12);
+    if (!SD.begin(12, SPI, 25000000)) return false;
+    if (!SD.exists("/LocalSend") && !SD.mkdir("/LocalSend")) return false;
+    return SD.open("/LocalSend").isDirectory();
+}
+
+string selectFile() {
+    string dir = "/";
+    size_t skip = 0;
+    // 一次只在内存中保留 24 个目录项。每批内容再由屏幕菜单按每页 5 行显示。
+    constexpr size_t page = 24;
+    while (true) {
+        File folder = SD.open(dir.c_str());
+        if (!folder || !folder.isDirectory()) return {};
+        vector<string> items;
+        vector<bool> dirs;
+        size_t seen = 0;
+        for (;;) {
+            File entry = folder.openNextFile();
+            if (!entry) break;
+            string name(entry.name());
+            if (name.empty() || name.front() == '.' || name == "System Volume Information") continue;
+            // 只给可见条目计数。多读一个条目，用它判断是否需要显示“下一页”。
+            if (seen++ < skip) continue;
+            if (items.size() == page) break;
+            dirs.push_back(entry.isDirectory());
+            items.push_back(dirs.back() ? "+ " + name : name);
+        }
+        folder.close();
+        const int n = items.size();
+        if (seen > skip+page) items.push_back("[下一页]");
+        if (skip) items.push_back("[上一页]");
+        if (items.empty()) ui::notice("空目录", {dir});
+        int index = ui::choose("TF  " + dir, items);
+        if (index < 0) {
+            // 根目录返回表示放弃发送，子目录返回则退到上一级。
+            if (dir == "/") return {};
+            dir.resize(dir.rfind('/'));
+            if (dir.empty()) dir = "/";
+            skip = 0;
+        } else if (index >= n) {
+            if (index == n && seen > skip+page) skip += page;
+            else skip -= page;
+        } else {
+            string prefix = dir == "/" ? dir : dir + "/";
+            if (!dirs[index]) return prefix + items[index];
+            // 去掉菜单给目录加的“+ ”前缀，拼出 TF 卡上的真实路径。
+            dir = prefix + items[index].substr(2);
+            skip = 0;
+        }
+    }
+}

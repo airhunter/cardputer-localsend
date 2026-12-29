@@ -1,0 +1,16 @@
+# 本机工具生成的依赖、索引和编辑器配置
+/.pio/
+/.cache/
+/.vscode/
+/.idea/
+/compile_commands.json
+
+# 固件快照通过 GitHub Releases 分发
+/dist/
+
+# 本地环境变量与凭据
+.env
+.env.*
+!.env.example
+*.key
+*.pem
