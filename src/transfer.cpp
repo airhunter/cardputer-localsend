@@ -2,6 +2,7 @@
 
 #include "transfer.h"
 #include "ui.h"
+#include "i18n.h"
 
 #include <SD.h>
 #include <strings.h>
@@ -28,7 +29,7 @@ int save(Message& request, const Offer& offer) {
     uint32_t done = 0;
     const bool check = !offer.sha256.empty();
     psa_hash_operation_t hash = PSA_HASH_OPERATION_INIT;
-    ui::progress("正在接收", offer.name, 0, offer.size);
+    ui::progress(txt::Receiving(), offer.name, 0, offer.size);
     bool ok = !check || psa_hash_setup(&hash, PSA_ALG_SHA_256) == PSA_SUCCESS;
     // HTTP 解析器每读到一段正文就调用一次这里的函数，边写卡边计算摘要，内存用量与文件大小无关。
     ok = ok && request.body(offer.size, [&](const char* data, size_t n) {
@@ -36,7 +37,7 @@ int save(Message& request, const Offer& offer) {
         if (check && psa_hash_update(&hash, reinterpret_cast<const uint8_t*>(data), n) != PSA_SUCCESS)
             return false;
         done += n;
-        ui::progress("正在接收", offer.name, done, offer.size);
+        ui::progress(txt::Receiving(), offer.name, done, offer.size);
         // 每跨过 32 KiB 边界就短暂让出 CPU，给其他任务运行的机会。
         if (done / 32768 != (done-n) / 32768) delay(1);
         return true;
@@ -69,11 +70,11 @@ int save(Message& request, const Offer& offer) {
 
 string errorLabel(int status) {
     switch (status) {
-    case 401: return "对方需要 PIN，暂不支持";
-    case 403: return "对方拒绝接收";
-    case 409: return "对方正在传输";
-    case 422: return "校验失败";
-    default: return "传输失败  HTTP " + std::to_string(status);
+    case 401: return txt::PinRequired();
+    case 403: return txt::PeerRejected();
+    case 409: return txt::PeerBusy();
+    case 422: return txt::BadHash();
+    default: return txt::HttpError() + std::to_string(status);
     }
 }
 }  // namespace
@@ -86,7 +87,7 @@ void Receiver::reset(const string& reason) {
 
 void Receiver::expire() {
     // 60 秒从用户按下同意开始计算，只限制等待上传请求的时间。
-    if (pending() && millis()-acceptedAt >= 60000) reset("已超时，等待新文件");
+    if (pending() && millis()-acceptedAt >= 60000) reset(txt::Expired());
 }
 
 void Receiver::handle(Message& request, Connection& stream, IPAddress ip,
@@ -98,7 +99,7 @@ void Receiver::handle(Message& request, Connection& stream, IPAddress ip,
         if (pending()) { reply(stream, 409); return; }
         string json;
         if (!request.json(json) || !readOffer(json, offer)) {
-            event = "请发送单个普通文件";
+            event = txt::SingleFile();
             reply(stream, 400);
             return;
         }
@@ -108,15 +109,15 @@ void Receiver::handle(Message& request, Connection& stream, IPAddress ip,
             return;
         }
         if (SD.exists((string(inbox)+offer.name).c_str())) {
-            reset("重名文件，请先改名");
+            reset(txt::Duplicate());
             reply(stream, 409);
             return;
         }
-        const string mark = stream.fingerprint().empty() ? "HTTP 明文" : "HTTPS  " + stream.fingerprint().substr(0, 12);
-        if (!ui::confirm("是否接收文件？", {offer.sender.alias, ip.toString().c_str(),
-                         offer.name, ui::sizeLabel(offer.size), mark}, "接收", "拒绝",
+        const string mark = stream.fingerprint().empty() ? txt::HttpPlain() : "HTTPS  " + stream.fingerprint().substr(0, 12);
+        if (!ui::confirm(txt::ReceivePrompt(), {offer.sender.alias, ip.toString().c_str(),
+                         offer.name, ui::sizeLabel(offer.size), mark}, txt::Accept(), txt::Reject(),
                          stream.fingerprint().empty())) {
-            reset("已拒绝");
+            reset(txt::Rejected());
             reply(stream, 403);
             return;
         }
@@ -124,9 +125,9 @@ void Receiver::handle(Message& request, Connection& stream, IPAddress ip,
         source = ip;
         ticket = {randomId(), randomId()};
         acceptedAt = millis();
-        event = "已接受，等待上传";
+        event = txt::Waiting();
         auto body = acceptFile(ticket, offer.id);
-        if (body.empty() || !reply(stream, 200, body)) reset("请求已断开");
+        if (body.empty() || !reply(stream, 200, body)) reset(txt::LostRequest());
         return;
     }
     const bool upload = request.path == string(api)+"upload";
@@ -139,7 +140,7 @@ void Receiver::handle(Message& request, Connection& stream, IPAddress ip,
         return;
     }
     if (!upload) {
-        reset("对方已取消");
+        reset(txt::PeerCancelled());
         reply(stream, 200);
         return;
     }
@@ -150,58 +151,58 @@ void Receiver::handle(Message& request, Connection& stream, IPAddress ip,
     // 复用已核对的发送方和连接来源。即使错过了组播，也能直接把文件发回去。
     if (result == 200) onSaved(offer.sender, source);
     Serial.printf("Receive status %d, %lu bytes\n", result, offer.size);
-    reset(result == 200 ? "已保存 " + offer.name : result == 422 ? "校验失败" : "接收失败，请检查 TF 卡");
+    reset(result == 200 ? txt::Saved() + offer.name : result == 422 ? txt::BadHash() : txt::SaveFailed());
 }
 
 string sendFile(Identity& identity, const Peer& self, const Device& target, const string& path) {
     File file = SD.open(path.c_str(), FILE_READ);
-    if (!file || file.isDirectory() || file.size() > maxFile) return "无法读取或文件过大";
+    if (!file || file.isDirectory() || file.size() > maxFile) return txt::ReadFailed();
     // 只把文件名发给对方，TF 卡上的目录结构留在本机。
     const string name = path.substr(path.rfind('/')+1);
-    if (!validName(name)) return "文件名不支持";
+    if (!validName(name)) return txt::BadName();
     // 每次只发一个文件，固定使用 ID “1”。发送时省略可选摘要，避免提前读完整个文件。
     Offer offer{self, "1", name, "", uint32_t(file.size())};
     const string host = string(target.ip.toString().c_str()) + ":" + std::to_string(target.info.port);
-    const string mark = self.https ? "HTTPS  " + target.info.fingerprint.substr(0, 12) : "HTTP 明文";
-    if (!ui::confirm("确认发送？", {target.info.alias, host, name, ui::sizeLabel(offer.size), mark},
-                     "发送", "取消", !self.https))
-        return "已取消发送";
-    ui::screen("等待对方确认", {target.info.alias, name, ui::sizeLabel(offer.size)}, "最长等待 60 秒");
+    const string mark = self.https ? "HTTPS  " + target.info.fingerprint.substr(0, 12) : txt::HttpPlain();
+    if (!ui::confirm(txt::SendPrompt(), {target.info.alias, host, name, ui::sizeLabel(offer.size), mark},
+                     txt::Send(), txt::Cancel(), !self.https))
+        return txt::SendCancelled();
+    ui::screen(txt::WaitPeer(), {target.info.alias, name, ui::sizeLabel(offer.size)}, txt::WaitTime());
     Ticket ticket;
     // 第一条连接发送申请，最多等 60 秒接收响应首字节。离开作用域后释放连接，只保留上传许可。
     {
         NetworkClient tcp;
-        if (!tcp.connect(target.ip, target.info.port, 4000)) return "连接失败，请重新发现";
+        if (!tcp.connect(target.ip, target.info.port, 4000)) return txt::RetryDiscovery();
         Connection conn(tcp);
-        if (!conn.start(identity, self.https, &target.info)) return "TLS 或设备指纹不匹配";
+        if (!conn.start(identity, self.https, &target.info)) return txt::WrongPeer();
         string json = prepare(offer);
         Message response(conn);
         if (json.empty() || !post(conn, host, string(api)+"prepare-upload", json.size()) ||
-            !conn.send(json) || !response.headers(true, 60000)) return "请求失败或超时";
+            !conn.send(json) || !response.headers(true, 60000)) return txt::RequestFailed();
         if (response.status != 200) return errorLabel(response.status);
-        if (!response.json(json) || !readTicket(json, offer.id, ticket)) return "未获得上传许可";
+        if (!response.json(json) || !readTicket(json, offer.id, ticket)) return txt::NoPermission();
     }
     // 第二条连接重新核对目标身份，在上传地址中携带刚拿到的会话 ID、文件 ID 和令牌。
     NetworkClient tcp;
-    if (!tcp.connect(target.ip, target.info.port, 4000)) return "上传连接失败";
+    if (!tcp.connect(target.ip, target.info.port, 4000)) return txt::UploadConnect();
     Connection conn(tcp);
-    if (!conn.start(identity, self.https, &target.info)) return "上传时 TLS 校验失败";
-    if (!post(conn, host, ticket.path(offer.id), offer.size, true)) return "上传请求失败";
-    ui::progress("正在发送", name, 0, offer.size);
+    if (!conn.start(identity, self.https, &target.info)) return txt::UploadTls();
+    if (!post(conn, host, ticket.path(offer.id), offer.size, true)) return txt::UploadFailed();
+    ui::progress(txt::Sending(), name, 0, offer.size);
     // 用同一块 2 KiB 缓冲区循环读卡和发送，最后一块只读取剩余字节。
     uint8_t block[2048];
     uint32_t sent = 0;
     while (sent < offer.size) {
         size_t n = file.read(block, std::min<size_t>(offer.size-sent, sizeof(block)));
-        if (!n || n > sizeof(block) || !conn.write(block, n)) return "发送中断";
+        if (!n || n > sizeof(block) || !conn.write(block, n)) return txt::Interrupted();
         sent += n;
-        ui::progress("正在发送", name, sent, offer.size);
+        ui::progress(txt::Sending(), name, sent, offer.size);
         if (sent / 32768 != (sent-n) / 32768) delay(1);
     }
     // 进度达到 100% 只表示本机已写完数据，还要等接收方返回成功状态。
     Message response(conn);
-    if (!response.headers(true, 15000)) return "未收到传输确认";
+    if (!response.headers(true, 15000)) return txt::Unconfirmed();
     Serial.printf("Send status %d, %lu bytes\n", response.status, sent);
-    return response.status == 200 ? "已发送 " + name : errorLabel(response.status);
+    return response.status == 200 ? txt::Sent() + name : errorLabel(response.status);
 }
 }  // namespace ls

@@ -1,7 +1,8 @@
-// 设备名称、配网和 TF 卡操作。Arduino 的启动入口 setup() 在 main.cpp 中。
+// 语言设置、设备名称、配网和 TF 卡操作。Arduino 的启动入口 setup() 在 main.cpp 中。
 
 #include "setup.h"
 #include "ui.h"
+#include "i18n.h"
 #include <Preferences.h>
 #include <SD.h>
 #include <SPI.h>
@@ -14,7 +15,16 @@ using std::string;
 using std::vector;
 
 namespace {
-// 沿用 LocalSend 中文版的“形容词 + 的 + 水果”形式。短词便于在小屏上完整显示。
+// 语言设置有独立的存储键。写入失败时仍可在本次运行中使用所选语言。
+void saveLanguage(txt::Language value) {
+    txt::language = value;
+    Preferences prefs;
+    if (!prefs.begin("ls-adv", false) || prefs.putUChar("language", static_cast<uint8_t>(value)) != 1) {
+        ui::notice(txt::UnsavedLanguage(), {txt::SessionOnly()}, true);
+    }
+}
+
+// 沿用 LocalSend 的“形容词 + 水果”命名方式。切换语言只影响下次生成的新名称。
 string randomAlias(const string& current = {}, const string& previous = {}) {
     static constexpr const char* adjectives[] = {
         "开心", "勇敢", "温柔", "好奇", "安静", "灵巧", "快乐", "悠闲",
@@ -28,18 +38,35 @@ string randomAlias(const string& current = {}, const string& previous = {}) {
         "山竹", "杨桃", "雪梨", "桂圆", "金桔", "青梅", "杨梅", "木瓜",
         "榴莲", "橙子", "莲雾", "桑葚", "火龙果", "猕猴桃", "百香果", "哈密瓜"
     };
+    static constexpr const char* englishAdjectives[] = {
+        "Happy", "Brave", "Gentle", "Curious", "Quiet", "Nimble", "Jolly", "Calm",
+        "Flying", "Mellow", "Tiny", "Shy", "Clever", "Fancy", "Busy", "Cheeky",
+        "Bright", "Sunny", "Hidden", "Cozy", "Cool", "Round", "Shiny", "Lucky",
+        "Kind", "Lively", "Swift", "Chill", "Sweet", "Silly", "Bold", "Free"
+    };
+    static constexpr const char* englishFruits[] = {
+        "Apple", "Melon", "Berry", "Grape", "Plum", "Mango", "Cherry", "Banana",
+        "Orange", "Fig", "Lemon", "Peach", "Coconut", "Lychee", "Pomelo", "Guava",
+        "Lime", "Papaya", "Pear", "Longan", "Kumquat", "Quince", "Apricot", "Medlar",
+        "Durian", "Date", "Citrus", "Raisin", "Prune", "Kiwi", "Yuzu", "Olive"
+    };
+    static_assert(std::size(adjectives) == std::size(englishAdjectives));
+    static_assert(std::size(fruits) == std::size(englishFruits));
     constexpr size_t count = std::size(adjectives) * std::size(fruits);
     size_t i = esp_random() % count;
     // 避开当前名称和上次候选，即使随机数重复也能换一个。
     for (;;) {
-        string name = string(adjectives[i / std::size(fruits)]) + "的" + fruits[i % std::size(fruits)];
+        const size_t a = i / std::size(fruits), f = i % std::size(fruits);
+        string name = txt::english()
+            ? string(englishAdjectives[a]) + " " + englishFruits[f]
+            : string(adjectives[a]) + "的" + fruits[f];
         if (name != current && name != previous) return name;
         i = (i + 1) % count;
     }
 }
 
 bool join(const string& ssid, const string& password) {
-    ui::screen("正在连接 Wi-Fi", {ssid}, "最多等待 15 秒");
+    ui::screen(txt::Connecting(), {ssid}, txt::WaitWifi());
     WiFi.begin(ssid.c_str(), password.empty() ? nullptr : password.c_str());
     const auto started = millis();
     // 连上接入点后还要等到分配了 IP 地址，才能启动局域网服务。
@@ -48,7 +75,7 @@ bool join(const string& ssid, const string& password) {
         delay(100);
     }
     WiFi.disconnect();
-    ui::notice("连接失败", {"请检查密码和信号", "仅支持 2.4 GHz Wi-Fi"}, true);
+    ui::notice(txt::ConnectFailed(), {txt::CheckWifi(), txt::WifiBand()}, true);
     return false;
 }
 
@@ -72,6 +99,24 @@ bool passwordFor(const string& ssid, string& pass) {
 }
 }  // namespace
 
+void initLanguage() {
+    Preferences prefs;
+    if (prefs.begin("ls-adv", true)) {
+        const uint8_t saved = prefs.getUChar("language", 0);
+        prefs.end();
+        if (saved == static_cast<uint8_t>(txt::Language::Chinese) ||
+            saved == static_cast<uint8_t>(txt::Language::English)) {
+            txt::language = static_cast<txt::Language>(saved);
+            return;
+        }
+    }
+    saveLanguage(ui::languagePrompt());
+}
+
+void switchLanguage() {
+    saveLanguage(txt::english() ? txt::Language::Chinese : txt::Language::English);
+}
+
 string deviceAlias() {
     // 名称单独保存在 NVS，不影响已有证书、指纹和 Wi-Fi 凭据。
     Preferences prefs;
@@ -80,7 +125,7 @@ string deviceAlias() {
     if (!name.empty()) return name;
     name = randomAlias();
     if (!storage || prefs.putString("alias", name.c_str()) != name.size())
-        ui::notice("名称未保存", {"本次仍可使用", "重启后可能更换名称"}, true);
+        ui::notice(txt::NotSaved(), {txt::UsableNow(), txt::NameMayChange()}, true);
     return name;
 }
 
@@ -94,7 +139,7 @@ bool changeAlias(string& current, const string& id, bool secure) {
         // 预览期间不写 Flash。只有按 Enter 且保存成功后才更改对外通告的名称。
         Preferences prefs;
         if (!prefs.begin("ls-adv", false) || prefs.putString("alias", candidate.c_str()) != candidate.size()) {
-            ui::notice("名称未保存", {"已保留原名称"}, true);
+            ui::notice(txt::NotSaved(), {txt::NameKept()}, true);
             return false;
         }
         current = candidate;
@@ -127,7 +172,7 @@ WifiResult connectWifi(bool trySaved) {
         return WifiResult::Offline;
     };
     for (;;) {
-        ui::screen("选择 Wi-Fi", {"正在扫描 2.4 GHz 网络..."}, "Esc 返回");
+        ui::screen(txt::ChooseWifi(), {txt::Scanning()}, txt::EscBack());
         int count = WiFi.scanNetworks(true);
         // 扫描过程中也读取按键。等驱动完成这一轮再释放扫描结果，避免与下一轮冲突。
         bool cancelled = false;
@@ -154,11 +199,11 @@ WifiResult connectWifi(bool trySaved) {
         WiFi.scanDelete();
         // 记下真实网络的数量，后面追加的菜单项没有对应的加密状态。
         const int networks = names.size();
-        names.push_back("[重新扫描]  Del");
-        if (!saved.empty()) names.push_back("[忘记已保存的网络]");
+        names.push_back(txt::Rescan());
+        if (!saved.empty()) names.push_back(txt::Forget());
         int index = 0;
         while (true) {
-            index = ui::choose("选择 Wi-Fi", names, index, "2.4 GHz", networks);
+            index = ui::choose(txt::ChooseWifi(), names, index, "2.4 GHz", networks);
             if (index < 0) return cancel();
             if (index == networks) break;
             if (index > networks) {
@@ -176,17 +221,17 @@ WifiResult connectWifi(bool trySaved) {
                 previousSsid = WiFi.SSID().c_str();
                 previousPassword = WiFi.psk().c_str();
                 if (!WiFi.disconnect(false, false, 1000)) {
-                    ui::notice("未能切换网络", {"请稍后再试"}, true);
+                    ui::notice(txt::SwitchFailed(), {txt::TryLater()}, true);
                     return cancel();
                 }
             }
             if (!join(ssid, password)) continue;
             // 验证连接成功并征得同意后才替换旧记录。选择仅本次使用会保留原来的凭据。
-            if (storage && saved != ssid+"\n"+password && ui::confirm("记住此网络？",
-                {ssid, open[index] ? "开放网络，无需密码" : "密码将明文保存在本机",
-                 saved.empty() ? "下次开机时自动连接" : "将替换之前保存的网络"}, "保存", "仅本次")) {
+            if (storage && saved != ssid+"\n"+password && ui::confirm(txt::RememberWifi(),
+                {ssid, open[index] ? txt::OpenWifi() : txt::PlainPassword(),
+                 saved.empty() ? txt::AutoConnect() : txt::ReplaceWifi()}, txt::Save(), txt::Once())) {
                 if (!prefs.putString("wifi", (ssid+"\n"+password).c_str()))
-                    ui::notice("未能保存网络", {"仍可继续使用"}, true);
+                    ui::notice(txt::WifiNotSaved(), {txt::StillConnected()}, true);
             }
             return WifiResult::Connected;
         }
@@ -225,10 +270,10 @@ string selectFile() {
         }
         folder.close();
         const int n = items.size();
-        if (seen > skip+page) items.push_back("[下一页]");
-        if (skip) items.push_back("[上一页]");
-        if (items.empty()) ui::notice("空目录", {dir});
-        int index = ui::choose("TF  " + dir, items);
+        if (seen > skip+page) items.push_back(txt::NextPage());
+        if (skip) items.push_back(txt::PreviousPage());
+        if (items.empty()) ui::notice(txt::EmptyFolder(), {dir});
+        int index = ui::choose(txt::Card() + string("  ") + dir, items);
         if (index < 0) {
             // 根目录返回表示放弃发送，子目录返回则退到上一级。
             if (dir == "/") return {};

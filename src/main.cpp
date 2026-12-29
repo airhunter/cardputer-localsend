@@ -10,6 +10,7 @@
 #include "setup.h"
 #include "transfer.h"
 #include "ui.h"
+#include "i18n.h"
 
 // 握手、文件系统操作和收发缓冲区都要用到栈空间，将 Arduino 主任务的栈扩大到 24 KiB。
 SET_LOOP_TASK_STACK_SIZE(24 * 1024);
@@ -197,9 +198,9 @@ void connect(bool saved) {
         ui::offline();
         return;
     }
-    ui::screen("LocalSend", {"正在初始化设备证书..."}, "Cardputer ADV");
+    ui::screen("LocalSend", {txt::InitCert()}, "Cardputer ADV");
     if (!identity.begin()) {
-        ui::screen("证书初始化失败", {"请检查串口日志和 NVS"}, "请重启设备", true);
+        ui::screen(txt::CertFailure(), {txt::CheckNvs()}, txt::Reboot(), true);
         while (true) delay(1000);
     }
     // 同一次开机中切换 Wi-Fi 时沿用当前名称，即使上次 NVS 写入失败也不重新抽取。
@@ -211,12 +212,12 @@ void connect(bool saved) {
     server.setNoDelay(true);
     server.begin();
     if (!server) {
-        ui::screen("端口启动失败", {"TCP 53317"}, "请重启设备", true);
+        ui::screen(txt::PortFailure(), {"TCP 53317"}, txt::Reboot(), true);
         while (true) delay(1000);
     }
     // 组播失败只影响自动发现，TCP 服务仍可通过 IP 地址访问。
-    if (!udp.beginMulticast(group, port)) receiver.event = "组播失败，请手动输入 IP";
-    else if (!announce(true)) receiver.event = "通告失败，请按 R 重试";
+    if (!udp.beginMulticast(group, port)) receiver.event = txt::NoMulticast();
+    else if (!announce(true)) receiver.event = txt::RetryAnnouncement();
     Serial.printf("Ready: %s, %s:53317, free heap %lu\n", self.alias.c_str(),
                   WiFi.localIP().toString().c_str(), ESP.getFreeHeap());
     dirty = true;
@@ -229,13 +230,13 @@ bool manualTarget(Device& target) {
     IPAddress ip;
     if (!ip.fromString(address.c_str()) || ip == WiFi.localIP() || ip[0] == 0 ||
         ip[0] == 127 || ip[0] >= 224 || ip == WiFi.broadcastIP()) {
-        ui::notice("地址无效", {"请输入对方的 IPv4 地址"}, true);
+        ui::notice(txt::InvalidAddress(), {txt::EnterAddress()}, true);
         return false;
     }
-    ui::screen("正在连接设备", {address}, self.https ? "HTTPS" : "HTTP 明文", !self.https);
+    ui::screen(txt::Contacting(), {address}, self.https ? "HTTPS" : txt::HttpPlain(), !self.https);
     NetworkClient tcp;
     if (!tcp.connect(ip, port, 4000)) {
-        ui::notice("连接失败", {"请检查对方的 IP 地址", "确认 LocalSend 正在运行"}, true);
+        ui::notice(txt::ConnectFailed(), {txt::CheckAddress(), txt::CheckApp()}, true);
         return false;
     }
     tcp.setNoDelay(true);
@@ -243,7 +244,7 @@ bool manualTarget(Device& target) {
     Peer peer;
     if (!stream.queryInfo(identity, self.https, address+":"+std::to_string(port), peer) ||
         peer.fingerprint == self.fingerprint) {
-        ui::notice("无法确认设备", {"请核对加密模式和设备信息"}, true);
+        ui::notice(txt::UnknownDevice(), {txt::VerifyPeer()}, true);
         return false;
     }
     remember(peer, ip);
@@ -256,23 +257,29 @@ void action(char k) {
     dirty = true;
     // 接收方已同意申请，正在等对方另开连接上传。此时主页只允许按 X 取消。
     if (receiver.pending()) {
-        if (k == 'x') receiver.reset("已取消");
+        if (k == 'x') receiver.reset(txt::Cancelled());
         return;
     }
     switch (k) {
+    case 'l':
+    case 'L':
+        switchLanguage();
+        // 旧事件已经按上一次的语言生成，切换后恢复当前语言的待机提示。
+        receiver.event.clear();
+        break;
     case 'w': connect(false); break;
     case 'n':
     case 'N':
         restoreSleep();
         if (changeAlias(self.alias, self.fingerprint, self.https)) {
-            receiver.event = announce(true) ? "已更新设备名称" : "名称已保存，按 R 重试通告";
+            receiver.event = announce(true) ? txt::Renamed() : txt::RetryRename();
         }
         break;
     case 'h':
         restoreSleep();
-        if (self.https && !ui::confirm("切换到 HTTP？",
-                {"文件将以明文传输", "只在可信网络中使用", "重连或重启后恢复 HTTPS"},
-                "切换", "取消", true)) break;
+        if (self.https && !ui::confirm(txt::SwitchToHttp(),
+                {txt::NoEncryption(), txt::TrustedNetwork(), txt::RestoreHttps()},
+                txt::SwitchMode(), txt::Cancel(), true)) break;
         self.https = !self.https;
         // HTTP 没有证书，改用临时标识。切换模式后需要重新发现可互传的设备。
         self.fingerprint = self.https ? identity.fingerprint : randomId();
@@ -281,15 +288,15 @@ void action(char k) {
         announce(true);
         break;
     case 'r':
-        receiver.event = announce(true) ? "已重新广播" : "通告失败，请按 R 重试";
+        receiver.event = announce(true) ? txt::Announced() : txt::RetryAnnouncement();
         break;
     case 's': {
         restoreSleep();
         // 即使组播不可用，仍可以通过菜单最后一项指定收件设备。
         std::vector<string> names;
         for (auto& d : peers) names.push_back(d.info.alias + "  " + d.ip.toString().c_str());
-        names.push_back("[手动输入 IP]");
-        int i = ui::choose("发送给", names);
+        names.push_back(txt::EnterIp());
+        int i = ui::choose(txt::SendTo(), names);
         if (i < 0) break;
         Device target;
         if (size_t(i) == peers.size()) {
@@ -307,9 +314,10 @@ void action(char k) {
 void setup() {
     Serial.begin(115200);
     ui::begin();
+    initLanguage();
     if (!mountCard()) {
-        ui::screen("未能打开 TF 卡", {"请关机检查卡和可写空间", "需要可用的 /LocalSend 目录"},
-                   "重新插卡后再开机", true);
+        ui::screen(txt::CardFailure(), {txt::CheckCard(), txt::WritableInbox()},
+                   txt::Reinsert(), true);
         while (true) delay(1000);
     }
     connect(true);
@@ -319,7 +327,12 @@ void setup() {
 void loop() {
     // 主动取消配网时留在离线主页，避免下一轮循环立即又弹出网络列表。
     if (offline) {
-        if (ui::key() == 'w') connect(false);
+        char k = ui::key();
+        if (k == 'w') connect(false);
+        else if (k == 'l' || k == 'L') {
+            switchLanguage();
+            ui::offline();
+        }
         delay(10);
         return;
     }

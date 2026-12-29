@@ -184,6 +184,14 @@ void actions(std::initializer_list<Shortcut> keys) {
     }
 }
 
+// 英文的 Back 和 Erase 宽度不同，删除最后一个字符时要擦除较宽的旧提示。
+void editHint(bool empty) {
+    const Shortcut back{"Del", txt::Back()}, erase{"Del", txt::Erase()};
+    const int width = std::max(back.width(), erase.width());
+    M5Cardputer.Display.fillRect(pad+lineWidth()-width, keyY(), width, keyHeight, bar);
+    (empty ? back : erase).drawRight(keyY());
+}
+
 void hint(const string& text) {
     label(pad, keyY()+1, text, muted, bar);
 }
@@ -249,48 +257,67 @@ char key() {
     return keys.word.empty() ? 0 : keys.word.back();
 }
 
+txt::Language languagePrompt() {
+    auto& lcd = M5Cardputer.Display;
+    lcd.startWrite();
+    frame("选择语言 / Language");
+    Shortcut{"1", "简体中文", accent}.draw(pad, 36, bg);
+    Shortcut{"2", "English", accent}.draw(pad, 72, bg);
+    hint("按 1 或 2  /  Press 1 or 2");
+    lcd.endWrite();
+    for (;;) {
+        char k = waitKey();
+        if (k == '1') return txt::Language::Chinese;
+        if (k == '2') return txt::Language::English;
+    }
+}
+
 void home(const string& alias, const string& ip, size_t nearby,
           const string& event, bool secure, bool pending) {
     auto& lcd = M5Cardputer.Display;
     const uint16_t tint = secure ? accent : warn;
     lcd.startWrite();
-    frame("LocalSend", secure ? "HTTPS" : "HTTP 明文", tint);
+    frame("LocalSend", secure ? "HTTPS" : txt::HttpPlain(), tint);
     // 与桌面端一致，# 后面是局域网 IPv4 地址的最后一段，方便对照同名设备。
     const string tag = "#" + ip.substr(ip.rfind('.') + 1);
-    const Shortcut rename{"N", "换名"};
-    const int available = lineWidth() - textWidth(tag) - 8 - (pending ? 0 : rename.width() + 8);
+    // 两行按键共用起始位置，语言变化时按较宽的提示为设备名预留空间。
+    const Shortcut rename{"N", txt::Rename()}, language{"L", txt::OtherLanguage()};
+    const int keyColumn = pad + lineWidth() - std::max(rename.width(), language.width());
+    const int available = (pending ? lineWidth() : keyColumn - pad - 8) - textWidth(tag) - 8;
     const string name = fit(alias, available);
     label(pad, 26, name, light);
     label(pad + textWidth(name) + 8, 26, tag, muted);
-    if (!pending) rename.drawRight(24, bg);
+    if (!pending) rename.draw(keyColumn, 24, bg);
     label(pad, 45, "IP", muted);
     label(29, 45, ip, light);
-    label(pad, 64, "TF", muted);
+    // 按键旁显示目标语言，选错语言后也能找到切换入口。
+    if (!pending) language.draw(keyColumn, 44, bg);
+    label(pad, 64, txt::Card(), muted);
     label(29, 64, "/LocalSend", light);
-    rightLabel(64, "附近 " + std::to_string(nearby) + " 台", muted);
+    rightLabel(64, txt::Nearby() + std::to_string(nearby) + txt::DeviceCountSuffix(), muted);
     lcd.drawFastHLine(pad, 84, lineWidth(), 0x3269);
-    label(pad, 89, event.empty() ? "等待接收文件..." : event, tint);
+    label(pad, 89, event.empty() ? txt::Idle() : event, tint);
 
     // 与 main.cpp 的按键分支保持一致，等待上传时不能发起另一笔传输。
-    if (pending) actions({{"X", "取消接收", tint}});
-    else actions({{"S", "发送", tint}, {"R", "刷新"}, {"W", "网络"}, {"H", "加密"}});
+    if (pending) actions({{"X", txt::CancelReceive(), tint}});
+    else actions({{"S", txt::Send(), tint}, {"R", txt::Refresh()}, {"W", txt::Network()}, {"H", txt::Encryption()}});
     lcd.endWrite();
 }
 
 char namePrompt(const string& current, const string& candidate, const string& id, bool secure) {
     auto& lcd = M5Cardputer.Display;
     lcd.startWrite();
-    frame("设备名称", secure ? "HTTPS" : "HTTP 明文", secure ? accent : warn);
-    label(pad, 26, "当前", muted);
+    frame(txt::DeviceName(), secure ? "HTTPS" : txt::HttpPlain(), secure ? accent : warn);
+    label(pad, 26, txt::CurrentName(), muted);
     label(45, 26, current, light);
-    label(pad, 46, "换成", muted);
+    label(pad, 46, txt::CandidateName(), muted);
     label(45, 46, candidate, accent);
     lcd.drawFastHLine(pad, 66, lineWidth(), 0x3269);
     // 对照发送确认页的 12 位前缀。程序校验证书时仍使用完整指纹。
-    label(pad, 70, secure ? "证书指纹" : "临时 ID", muted);
-    label(77, 70, id.substr(0, 12), light);
-    label(pad, 89, secure ? "改名不会改变证书指纹" : "切换模式后 ID 会变化", muted);
-    actions({{"R", "换一个"}, {"Enter", "保存", accent}, {"Esc", "取消"}});
+    label(pad, 70, secure ? txt::Fingerprint() : txt::TemporaryId(), muted);
+    label(96, 70, id.substr(0, 12), light);
+    label(pad, 89, secure ? txt::SameFingerprint() : txt::NewId(), muted);
+    actions({{"R", txt::Another()}, {"Enter", txt::Save(), accent}, {"Esc", txt::Cancel()}});
     lcd.endWrite();
     for (;;) {
         char k = waitKey();
@@ -303,9 +330,9 @@ char namePrompt(const string& current, const string& candidate, const string& id
 void offline() {
     auto& lcd = M5Cardputer.Display;
     lcd.startWrite();
-    frame("LocalSend", "离线");
-    message({"Wi-Fi 未连接", "连接网络后即可收发文件"});
-    actions({{"W", "选择网络", accent}});
+    frame("LocalSend", txt::Offline());
+    message({txt::Disconnected(), txt::ConnectHint()});
+    actions({{"W", txt::PickNetwork(), accent}, {"L", txt::OtherLanguage()}});
     lcd.endWrite();
 }
 
@@ -321,12 +348,12 @@ void screen(const string& title, const vector<string>& lines, const string& foot
 void passwordPrompt(const string& ssid) {
     auto& lcd = M5Cardputer.Display;
     // 优先留足标题和间隔，长网络名只在显示时省略中间部分。
-    constexpr char title[] = "连接 Wi-Fi";
+    const char* title = txt::JoinWifi();
     lcd.startWrite();
     frame(title, fit(ssid, headerWidth()-textWidth(title)-headerGap));
-    label(pad, 38, "密码", light);
+    label(pad, 38, txt::Password(), light);
     lcd.drawRoundRect(pad, fieldY, lineWidth(), fieldHeight, 5, accent);
-    actions({{"Enter", "连接", accent}});
+    actions({{"Enter", txt::Connect(), accent}});
     lcd.endWrite();
 }
 
@@ -342,8 +369,8 @@ void passwordInput(const string& pass, bool show) {
         field = "..." + field.substr(suffixStart(field, pixels));
     }
     lcd.startWrite();
-    Shortcut{"Tab", show ? "隐藏" : "显示"}.drawRight(37, bg);
-    Shortcut{"Del", pass.empty() ? "返回" : "删除"}.drawRight(keyY());
+    Shortcut{"Tab", show ? txt::Hide() : txt::Show()}.drawRight(37, bg);
+    editHint(pass.empty());
     lcd.fillRect(x, y-1, width, 16, bg);
     label(x, y-1, field, light);
     lcd.fillRect(x+lcd.textWidth(field.c_str()), y, caret, 14, accent);
@@ -354,15 +381,15 @@ string enterAddress(uint16_t port) {
     auto& lcd = M5Cardputer.Display;
     string address;
     lcd.startWrite();
-    frame("手动输入 IP", "端口 " + std::to_string(port));
-    label(pad, 38, "对方的 IPv4 地址", light);
+    frame(txt::ManualIp(), txt::Port() + std::to_string(port));
+    label(pad, 38, txt::PeerAddress(), light);
     lcd.drawRoundRect(pad, fieldY, lineWidth(), fieldHeight, 5, accent);
-    actions({{"Enter", "连接", accent}});
+    actions({{"Enter", txt::Connect(), accent}});
     lcd.endWrite();
     while (true) {
         int x = pad+fieldInset, y = fieldY+(fieldHeight-14)/2;
         lcd.startWrite();
-        Shortcut{"Del", address.empty() ? "返回" : "删除"}.drawRight(keyY());
+        editHint(address.empty());
         lcd.fillRect(x, y-1, lineWidth()-2*fieldInset, 16, bg);
         label(x, y-1, address, light);
         lcd.fillRect(x+textWidth(address), y, 2, 14, accent);
@@ -395,7 +422,7 @@ int choose(const string& title, const vector<string>& items, int initial,
         string info = count > rows ? prefix + position(pos+1, count) : prefix;
 
         // 选中项或路径过长时，把全文入口放在标题栏，保留底栏的三个导航键。
-        const Shortcut full{"Tab", "全文"};
+        const Shortcut full{"Tab", txt::More()};
         vector<string> details;
         appendDetails(details, items[pos]);
         int withHint = headerWidth()-full.width()-headerGap;
@@ -413,7 +440,7 @@ int choose(const string& title, const vector<string>& items, int initial,
             if (i == pos) lcd.drawRoundRect(2, y, lcd.width()-4, rowHeight, 4, accent);
             label(pad, y+1, items[i], i == pos ? accent : light);
         }
-        actions({{"↑↓", "选择"}, {"Enter", "确定", accent}, {rescanIndex >= 0 ? "Esc" : "Del", "返回"}});
+        actions({{"↑↓", txt::Select()}, {"Enter", txt::Ok(), accent}, {rescanIndex >= 0 ? "Esc" : "Del", txt::Back()}});
         lcd.endWrite();
 
         char k = waitKey();
@@ -421,9 +448,9 @@ int choose(const string& title, const vector<string>& items, int initial,
             const int pages = pageCount(details);
             for (int page = 1; page <= pages; ++page) {
                 lcd.startWrite();
-                frame("完整内容", position(page, pages));
+                frame(txt::Details(), position(page, pages));
                 detailLines(details, page);
-                actions({{"Tab", page == pages ? "返回" : "下页", accent}, {"Del", "返回列表"}});
+                actions({{"Tab", page == pages ? txt::Back() : txt::Next(), accent}, {"Del", txt::BackToList()}});
                 lcd.endWrite();
                 if (waitKey() != '\t') break;
             }
@@ -454,19 +481,19 @@ bool confirm(const string& title, const vector<string>& lines, const char* yes,
         if (elapsed >= timeoutSeconds*1000) return false;
         int seconds = timeoutSeconds-int(elapsed/1000);
         if (seconds != lastSeconds) {
-            string timer = std::to_string(seconds) + " 秒";
+            string timer = std::to_string(seconds) + txt::Seconds();
             lcd.startWrite();
             if (lastSeconds == -1) {
-                frame(page ? "完整内容  " + position(page, pages) : title, timer, tint);
+                frame(page ? string(txt::Details()) + "  " + position(page, pages) : title, timer, tint);
                 if (page) detailLines(details, page);
                 else message(lines);
                 if (pages) {
-                    const char* tab = !page ? "全文" : page == pages ? "返回" : "下页";
+                    const char* tab = !page ? txt::More() : page == pages ? txt::Back() : txt::Next();
                     actions({{"Y", yes, tint}, {"Tab", tab}, {"N", no}});
                 } else actions({{"Y", yes, tint}, {"N", no}});
             } else {
                 // 每秒只更新倒计时，清除从两位数变成一位数时多出的字符。
-                int width = textWidth(std::to_string(lastSeconds) + " 秒");
+                int width = textWidth(std::to_string(lastSeconds) + txt::Seconds());
                 lcd.fillRect(headerRight()-width, 0, width, headerHeight, tint);
                 label(headerRight()-textWidth(timer), 3, timer, bg, tint);
             }
@@ -489,8 +516,8 @@ void notice(const string& title, const vector<string>& lines, bool error) {
     lcd.startWrite();
     frame(title, {}, error ? warn : accent);
     message(lines);
-    actions({{"任意键", "返回"}});
-    rightLabel(keyY()+1, "4 秒后自动返回", muted, bar);
+    actions({{txt::AnyKey(), txt::Back()}});
+    rightLabel(keyY()+1, txt::AutoReturn(), muted, bar);
     lcd.endWrite();
     auto start = millis();
     while (millis()-start < 4000 && !key()) delay(10);
@@ -517,7 +544,7 @@ void progress(const string& title, const string& name, uint32_t done, uint32_t t
         frame(title);
         label(pad, 30, name, light);
         lcd.drawRoundRect(pad, 82, lineWidth(), 14, 5, accent);
-        hint("传输中，请勿拔卡");
+        hint(txt::KeepCard());
     }
     // 发送或接收期间不读取按键，只刷新百分比、已传大小和进度条。
     string amount = sizeLabel(done) + " / " + sizeLabel(total);

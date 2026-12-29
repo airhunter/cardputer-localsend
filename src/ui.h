@@ -1,4 +1,5 @@
 #pragma once
+#include "i18n.h"
 #include <string>
 #include <vector>
 
@@ -9,6 +10,9 @@ constexpr char escape = 27;
 
 /// 初始化 Cardputer、横屏方向和中英文字体。
 void begin();
+
+/// 尚未设置语言时显示双语选项，数字键直接确认。
+txt::Language languagePrompt();
 
 /// 读取一次按键变化。无新按键返回 0，方向键映射到菜单使用的分号和句点。
 char key();
