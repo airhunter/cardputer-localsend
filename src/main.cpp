@@ -17,6 +17,10 @@ SET_LOOP_TASK_STACK_SIZE(24 * 1024);
 
 namespace {
 using namespace ls;
+// 固件版本由 PlatformIO 注入，独立于对外通告的 LocalSend 协议版本。
+constexpr char buildLabel[] = "Build " LS_BUILD;
+constexpr char firmwareLabel[] = "v" LS_VERSION "  Build " LS_BUILD;
+
 // UDP 组播用于发现设备，TCP 用于收发请求。两者共用端口号 53317。
 const IPAddress group(224, 0, 0, 167);
 NetworkServer server(port, 3);
@@ -39,7 +43,7 @@ void restoreSleep() {
 
 void home() {
     ui::home(self.alias, WiFi.localIP().toString().c_str(),
-             peers.size(), receiver.event, self.https, receiver.pending());
+             peers.size(), receiver.event, self.https, receiver.pending(), buildLabel);
     dirty = false;
 }
 
@@ -195,7 +199,7 @@ void connect(bool saved) {
     receiver.reset("");
     offline = result == WifiResult::Offline;
     if (offline) {
-        ui::offline();
+        ui::offline(firmwareLabel);
         return;
     }
     ui::screen("LocalSend", {txt::InitCert()}, "Cardputer ADV");
@@ -255,12 +259,18 @@ bool manualTarget(Device& target) {
 void action(char k) {
     if (!k) return;
     dirty = true;
-    // 接收方已同意申请，正在等对方另开连接上传。此时主页只允许按 X 取消。
+    // 等待上传时只允许按 X 取消，避免其他操作覆盖传输页。
     if (receiver.pending()) {
-        if (k == 'x') receiver.reset(txt::Cancelled());
+        if (k == 'x' || k == 'X') receiver.reset(txt::Cancelled());
         return;
     }
     switch (k) {
+    case 'v':
+    case 'V':
+        // 只替换状态行，查看版本时仍可发现设备和接收文件。
+        if (receiver.event == firmwareLabel) receiver.event.clear();
+        else receiver.event = firmwareLabel;
+        break;
     case 'l':
     case 'L':
         switchLanguage();
@@ -302,8 +312,9 @@ void action(char k) {
         if (size_t(i) == peers.size()) {
             if (!manualTarget(target)) break;
         } else target = peers[i];
-        string file = selectFile();
-        if (!file.empty()) receiver.event = sendFile(identity, self, target, file);
+        string base;
+        PathList selection;
+        if (selectFiles(base, selection)) receiver.event = sendFiles(identity, self, target, base, selection);
         break;
     }
     }
@@ -313,6 +324,7 @@ void action(char k) {
 // Arduino 上电后先执行一次 setup()。TF 卡就绪后才联网，确保有接收文件的目录。
 void setup() {
     Serial.begin(115200);
+    Serial.printf("LocalSend %s\n", firmwareLabel);
     ui::begin();
     initLanguage();
     if (!mountCard()) {
@@ -331,7 +343,7 @@ void loop() {
         if (k == 'w') connect(false);
         else if (k == 'l' || k == 'L') {
             switchLanguage();
-            ui::offline();
+            ui::offline(firmwareLabel);
         }
         delay(10);
         return;
@@ -346,7 +358,8 @@ void loop() {
     }
     discovery();
     if (!window.listening(millis())) restoreSleep();
-    if (dirty) home();
+    // 每个文件都用独立请求上传。保留待刷新的主页状态，整批结束后再绘制。
+    if (dirty && !receiver.receivingBatch()) home();
     // 优先处理已经到达的连接，空闲时再读取主页按键。
     NetworkClient incoming = server.accept();
     if (incoming) {

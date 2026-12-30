@@ -2,7 +2,7 @@
 
 **English** · [简体中文](README.zh-CN.md)
 
-An unofficial [LocalSend](https://github.com/localsend/localsend) client for the **M5Stack Cardputer ADV**. Send files from a microSD card to a phone or computer and receive files directly on the card over your local network. The firmware implements single-file transfers using the [LocalSend v2 protocol](https://github.com/localsend/protocol).
+An unofficial [LocalSend](https://github.com/localsend/localsend) client for the **M5Stack Cardputer ADV**. Transfer files and folders between a microSD card and a phone or computer on the same local network using the [LocalSend v2 protocol](https://github.com/localsend/protocol).
 
 [Download firmware](https://github.com/airhunter/cardputer-localsend/releases/latest/download/LSend-LocalSend.bin) · [Releases](https://github.com/airhunter/cardputer-localsend/releases) · [Report an issue](https://github.com/airhunter/cardputer-localsend/issues)
 
@@ -12,9 +12,13 @@ An unofficial [LocalSend](https://github.com/localsend/localsend) client for the
 |:---:|:---:|
 | ![Home screen with the device name, IP address and nearby device count](docs/screenshots/en/home.png) | ![Nearby devices and manual IP entry](docs/screenshots/en/send-to.png) |
 
-| Incoming file | Transfer progress |
+| Select files and folders | Transfer progress |
 |:---:|:---:|
-| ![File name, sender and options to accept or reject the transfer](docs/screenshots/en/receive.png) | ![File size, percentage and progress bar](docs/screenshots/en/progress.png) |
+| ![A folder and two files marked for sending](docs/screenshots/en/select-files.png) | ![Current file progress above overall batch progress](docs/screenshots/en/progress.png) |
+
+| Incoming files | Review the file list |
+|:---:|:---:|
+| ![Sender, file count, total size and duplicate handling](docs/screenshots/en/receive.png) | ![Four incoming files with relative paths](docs/screenshots/en/manifest.png) |
 
 Screenshots use the native 240 × 135 resolution and show sample devices and files.
 
@@ -38,17 +42,22 @@ Switching languages preserves your device name, Wi-Fi settings and certificate. 
 
 ## File transfers
 
-### Receive a file
+### Receive files and folders
 
-1. Leave the Cardputer on the home screen. In LocalSend on your phone or computer, select one file and choose the device matching the name and number on the Cardputer. The number is the last part of its IPv4 address.
-2. Check the sender, file name and size. Press `Y` to accept or `N` to decline. Requests expire after 45 seconds.
-3. The Cardputer saves files in `/LocalSend/` on the microSD card. If a file with the same name already exists, rename the file on the sending device and try again.
+1. Leave the Cardputer on the home screen. In LocalSend on your phone or computer, select files or a folder and choose the device matching the name and number on the Cardputer. The number is the last part of its IPv4 address.
+2. Check the sender, file count and total size. For a batch, press `Tab` to review the paths. Press `Y` to accept the entire batch or `N` to decline. Requests expire after 45 seconds.
+3. Files are saved under `/LocalSend/` on the microSD card with their original folder structure. If a name is already taken, the new file gets a numbered suffix, such as `Photos/Sunrise (2).jpg`.
 
-### Send a file
+### Send files and folders
 
 1. Press `S` on the home screen and choose a recipient. If the device is missing, select **Enter IP manually** and enter its local IPv4 address.
-2. Select a file on the card. A `+` marks a directory. Press `Enter` to open it or `Del` to go up one level.
-3. Check the recipient and file details. Press `Y` to send and wait for the recipient to accept.
+2. Use `;` and `.` to move up and down. With nothing marked, press `Enter` to open a folder marked with `+` or choose a single file. Press `Del` to go up one level.
+3. To send a whole folder or several items, press `Space` to mark or unmark each item. You can mix files and folders in the same directory, even across pages. Press `Enter` to review your selection or `Del` to clear it.
+4. Check the recipient and file list, then press `Y` to send. If the recipient accepts only part of the batch, only the approved files are sent.
+
+The progress screen stays open between files. The upper bar tracks the current file and the lower bar tracks the batch. The counter at the bottom right shows completed files out of the batch total. A file counts as complete once the Cardputer saves it or the recipient confirms the upload.
+
+Press `X` to stop. Completed files are kept if you cancel or an error occurs. Resend any unfinished files.
 
 ## Keyboard shortcuts
 
@@ -57,14 +66,18 @@ Switching languages preserves your device name, Wi-Fi settings and certificate. 
 | Refresh nearby devices | Press `R` on the home screen. |
 | Manage Wi-Fi | Press `W` to switch networks or forget the saved network. Press `Del` in the list to scan again. |
 | Switch languages | Press `L` on the home screen, online or offline. |
+| Check the firmware version | Press `V` on the home screen to see the version and build number. Press `V` again to return to the idle message. The offline screen shows both automatically. |
 | Change the device name | Press `N` on the home screen to preview a new name. |
 | Read a long file name | When **Tab More** appears, press `Tab` to page through the full text. |
-| Cancel an accepted request | Press `X` while waiting for the sender to start uploading. |
+| Cancel a transfer | Press `X` while waiting for an upload or transferring a file. |
 | Switch encryption modes | Press `H` on the home screen. Switching to unencrypted HTTP requires confirmation with `Y`. |
 
 ## Compatibility and limitations
 
-- Transfers are limited to one file at a time, under 2 GiB. File names can be up to 180 bytes in UTF-8. Batch transfers, directories, clipboard messages and resumable transfers are unsupported.
+- There is no fixed file count per batch. Each file must be smaller than 2 GiB. The file list and the upload permissions each have a 4 MiB limit, with up to 8 KiB per JSON entry. If a list is too large, send fewer items at a time.
+- Leave space on the microSD card for the transfer list and the file being received. Temporary files in `/LocalSend/.ls-work/` are removed when the transfer ends. If power is interrupted, the app cleans up its leftover files the next time the card is mounted.
+- Relative paths may contain up to 8 folder levels and 220 UTF-8 bytes, with at most 180 bytes per name. Empty files are supported. Empty folders, dot-prefixed items and `System Volume Information` are skipped when sending folders. Incoming paths containing hidden items or parent directory references are rejected.
+- Clipboard messages and resumable transfers are unsupported.
 - The app supports visible 2.4 GHz Wi-Fi networks with printable ASCII passwords. Discovery and transfers use the default port `53317`.
 - HTTPS is enabled by default. PIN verification is unsupported. Use plain HTTP only on trusted networks. Reconnecting to Wi-Fi or restarting the device restores HTTPS.
 - The battery percentage and lightning icon are estimates based on voltage. [The Cardputer ADV cannot read charging status directly](https://docs.m5stack.com/en/arduino/m5cardputer/battery).
@@ -88,6 +101,10 @@ pio run -e m5stack-cardputer
 ```
 
 The build produces `.pio/build/m5stack-cardputer/firmware.bin`. To keep M5 Launcher, install this file from the microSD card. PlatformIO's **Upload** command can overwrite Launcher's partition table.
+
+Set the release version with `custom_firmware_version` in [platformio.ini](platformio.ini). Each successful firmware build increments the number in `.build-number`, even if the source files are unchanged. Cleaning the build cache preserves the counter.
+
+Before switching computers, commit and push `.build-number` with your source changes. Clone the repository or pull the latest changes on the other computer before building. The next build continues from the number on that branch. Computers that build independently can use the same number.
 
 ## License
 

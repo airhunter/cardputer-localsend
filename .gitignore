@@ -5,6 +5,10 @@
 /.idea/
 /compile_commands.json
 
+# .build-number 随源码提交，只忽略写入时产生的临时文件和锁文件
+/.build-number.tmp
+/.build-number.lock
+
 # 固件快照通过 GitHub Releases 分发
 /dist/
 

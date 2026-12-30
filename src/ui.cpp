@@ -273,7 +273,7 @@ txt::Language languagePrompt() {
 }
 
 void home(const string& alias, const string& ip, size_t nearby,
-          const string& event, bool secure, bool pending) {
+          const string& event, bool secure, bool pending, const char* build) {
     auto& lcd = M5Cardputer.Display;
     const uint16_t tint = secure ? accent : warn;
     lcd.startWrite();
@@ -297,6 +297,13 @@ void home(const string& alias, const string& ip, size_t nearby,
     rightLabel(64, txt::Nearby() + std::to_string(nearby) + txt::DeviceCountSuffix(), muted);
     lcd.drawFastHLine(pad, 84, lineWidth(), 0x3269);
     label(pad, 89, event.empty() ? txt::Idle() : event, tint);
+    // 待机时显示 Build 号。传输结果和错误提示可以使用整行。
+    if (!pending && event.empty()) {
+        const Shortcut version{"V", build};
+        if (textWidth(txt::Idle()) + headerGap + version.width() <= lineWidth())
+            version.drawRight(88, bg, muted);
+        else Shortcut{"V", ""}.drawRight(88, bg, muted);
+    }
 
     // 与 main.cpp 的按键分支保持一致，等待上传时不能发起另一笔传输。
     if (pending) actions({{"X", txt::CancelReceive(), tint}});
@@ -327,11 +334,11 @@ char namePrompt(const string& current, const string& candidate, const string& id
     }
 }
 
-void offline() {
+void offline(const string& firmware) {
     auto& lcd = M5Cardputer.Display;
     lcd.startWrite();
     frame("LocalSend", txt::Offline());
-    message({txt::Disconnected(), txt::ConnectHint()});
+    message({txt::Disconnected(), txt::ConnectHint(), firmware});
     actions({{"W", txt::PickNetwork(), accent}, {"L", txt::OtherLanguage()}});
     lcd.endWrite();
 }
@@ -405,8 +412,9 @@ string enterAddress(uint16_t port) {
     }
 }
 
-int choose(const string& title, const vector<string>& items, int initial,
-           const string& context, int rescanIndex) {
+static int menu(const string& title, const vector<string>& items, int initial,
+                const string& context, int rescanIndex, int* mark = nullptr, int entries = 0,
+                size_t selected = 0) {
     if (items.empty()) return -1;
     auto& lcd = M5Cardputer.Display;
     int count = int(items.size()), pos = std::clamp(initial, 0, count-1);
@@ -420,6 +428,8 @@ int choose(const string& title, const vector<string>& items, int initial,
     while (true) {
         const int top = pos/rows*rows;
         string info = count > rows ? prefix + position(pos+1, count) : prefix;
+
+        if (mark && selected) info = txt::Marked() + std::to_string(selected);
 
         // 选中项或路径过长时，把全文入口放在标题栏，保留底栏的三个导航键。
         const Shortcut full{"Tab", txt::More()};
@@ -440,7 +450,12 @@ int choose(const string& title, const vector<string>& items, int initial,
             if (i == pos) lcd.drawRoundRect(2, y, lcd.width()-4, rowHeight, 4, accent);
             label(pad, y+1, items[i], i == pos ? accent : light);
         }
-        actions({{"↑↓", txt::Select()}, {"Enter", txt::Ok(), accent}, {rescanIndex >= 0 ? "Esc" : "Del", txt::Back()}});
+        if (mark && pos < entries) {
+            actions({{"Spc", txt::Pick()}, {"Enter", selected ? txt::Send() : txt::Ok(), accent},
+                     {"Del", selected ? txt::ClearMarks() : txt::Back()}});
+        } else {
+            actions({{"↑↓", txt::Select()}, {"Enter", txt::Ok(), accent}, {rescanIndex >= 0 ? "Esc" : "Del", txt::Back()}});
+        }
         lcd.endWrite();
 
         char k = waitKey();
@@ -457,6 +472,10 @@ int choose(const string& title, const vector<string>& items, int initial,
             continue;
         }
         if (k == escape || k == '\x60') return -1;
+        if (mark) {
+            *mark = pos;
+            if (k == ' ' && pos < entries) return -2;
+        }
         if (k == '\b') return rescanIndex;
         if (k == '\n') return pos;
         if (k == ';') pos = (pos+count-1)%count;
@@ -464,13 +483,39 @@ int choose(const string& title, const vector<string>& items, int initial,
     }
 }
 
+int choose(const string& title, const vector<string>& items, int initial,
+           const string& context, int rescanIndex) {
+    return menu(title, items, initial, context, rescanIndex);
+}
+
+int fileMenu(const string& title, const vector<string>& items, int& cursor, int entries, size_t selected) {
+    return menu(title, items, cursor, {}, -1, &cursor, entries, selected);
+}
+
 bool confirm(const string& title, const vector<string>& lines, const char* yes,
-             const char* no, bool warning) {
+             const char* no, bool warning, const ls::Manifest* files) {
     auto& lcd = M5Cardputer.Display;
     const uint16_t tint = warning ? warn : accent;
     vector<string> details;
     for (const auto& line : lines) appendDetails(details, line);
     int page = 0, pages = pageCount(details);
+    // 每按一次 Tab 才读取下一屏。长路径可跨页，不会把整份清单复制到详情列表中。
+    size_t nextFile = 0, firstFile = 0, line = 0;
+    vector<string> slice;
+    auto readPage = [&]() {
+        firstFile = nextFile;
+        slice.clear();
+        while (slice.size() < rows && nextFile < files->size()) {
+            ls::Item item;
+            if (!files->read(nextFile,item)) return false;
+            vector<string> wrapped;
+            appendDetails(wrapped,std::to_string(nextFile+1)+". "+item.name,0);
+            while (line < wrapped.size() && slice.size() < rows)
+                slice.push_back(std::move(wrapped[line++]));
+            if (line >= wrapped.size()) { ++nextFile; line=0; }
+        }
+        return true;
+    };
     constexpr int timeoutSeconds = 45;
     const auto start = millis();
     int lastSeconds = -1;
@@ -484,11 +529,24 @@ bool confirm(const string& title, const vector<string>& lines, const char* yes,
             string timer = std::to_string(seconds) + txt::Seconds();
             lcd.startWrite();
             if (lastSeconds == -1) {
-                frame(page ? string(txt::Details()) + "  " + position(page, pages) : title, timer, tint);
-                if (page) detailLines(details, page);
-                else message(lines);
-                if (pages) {
-                    const char* tab = !page ? txt::More() : page == pages ? txt::Back() : txt::Next();
+                if (page > pages) {
+                    // 长路径可能只显示了一部分，此时 nextFile 仍指向该条目。
+                    size_t lastFile = nextFile + (line ? 1 : 0);
+                    string range = position(lastFile,files->size());
+                    if (lastFile > firstFile+1) range = std::to_string(firstFile+1)+"-"+range;
+                    string heading = string(txt::FileList())+" "+range;
+                    if (textWidth(heading)+textWidth(timer)+headerGap > headerWidth()) heading = range;
+                    frame(heading,timer,tint);
+                    detailLines(slice,1);
+                } else {
+                    frame(page ? string(txt::Details()) + "  " + position(page, pages) : title, timer, tint);
+                    if (page) detailLines(details, page);
+                    else message(lines);
+                }
+                if (pages || files) {
+                    bool more = page < pages || (files && nextFile < files->size());
+                    const char* tab = !page ? (files ? txt::FileList() : txt::More())
+                                            : more ? txt::Next() : txt::Back();
                     actions({{"Y", yes, tint}, {"Tab", tab}, {"N", no}});
                 } else actions({{"Y", yes, tint}, {"N", no}});
             } else {
@@ -503,8 +561,12 @@ bool confirm(const string& title, const vector<string>& lines, const char* yes,
         char k = key();
         if (k == 'y' || k == 'Y') return true;
         if (k == 'n' || k == 'N' || k == escape || k == '\x60' || k == '\b') return false;
-        if (k == '\t' && pages) {
-            page = (page+1)%(pages+1);
+        if (k == '\t' && (pages || files)) {
+            if (page < pages) ++page;
+            else if (files && nextFile < files->size()) {
+                if (!readPage()) return false;
+                page = pages+1;
+            } else { page = 0; nextFile = line = 0; }
             lastSeconds = -1;
         }
         delay(10);
@@ -523,37 +585,84 @@ void notice(const string& title, const vector<string>& lines, bool error) {
     while (millis()-start < 4000 && !key()) delay(10);
 }
 
-string sizeLabel(uint32_t n) {
+string sizeLabel(uint64_t n) {
     if (n < 1024) return std::to_string(n) + " B";
     char label[32];
-    snprintf(label, sizeof(label), "%.1f %s", n < 1048576 ? n/1024.0 : n/1048576.0,
-             n < 1048576 ? "KiB" : "MiB");
+    if (n >= 1073741824) snprintf(label, sizeof(label), "%.1f GiB", n/1073741824.0);
+    else snprintf(label, sizeof(label), "%.1f %s", n < 1048576 ? n/1024.0 : n/1048576.0,
+                  n < 1048576 ? "KiB" : "MiB");
     return label;
 }
 
-void progress(const string& title, const string& name, uint32_t done, uint32_t total) {
+namespace {
+// 两条进度条的外框在整批开始时绘制。切换文件只清空上方的填充，保留整批进度。
+constexpr int fileY = 46, batchY = 78;
+
+void meter(int y, const string& text, unsigned value, uint16_t color) {
+    auto& lcd = M5Cardputer.Display;
+    lcd.fillRect(pad, y, lineWidth(), 17, bg);
+    label(pad, y, text, muted);
+    rightLabel(y, std::to_string(value)+"%", light);
+    int filled = (lineWidth()-6)*value/100;
+    if (filled) lcd.fillRect(pad+3, y+21, filled, 3, color);
+}
+
+void overall(const Progress& batch, uint32_t done) {
+    // 一整批都是空文件时，必须等文件保存成功或对方确认后才推进总进度。
+    uint64_t bytes = batch.previous + done;
+    unsigned percent = batch.total ? bytes*100/batch.total : batch.completed*100/batch.count;
+    meter(batchY, txt::Total() + string("  ") + sizeLabel(bytes), percent, keyFill);
+}
+
+void completionCount(const Progress& batch) {
+    const Shortcut cancel{"X", txt::Cancel()};
+    const int start = pad + cancel.width() + headerGap;
+    M5Cardputer.Display.fillRect(start, keyY(), pad+lineWidth()-start, keyHeight, bar);
+    rightLabel(keyY()+1, txt::Completed() + position(batch.completed, batch.count), accent, bar);
+}
+}  // namespace
+
+void beginProgress(const string& title, const Progress& batch, const string& status) {
+    refreshBattery();
+    auto& lcd = M5Cardputer.Display;
+    lcd.startWrite();
+    frame(title, batch.count > 1 ? sizeLabel(batch.total) : "1/1");
+    actions({{"X", txt::Cancel()}});
+    if (batch.count > 1) completionCount(batch);
+    else rightLabel(keyY()+1, sizeLabel(batch.total), muted, bar);
+    lcd.drawRoundRect(pad, fileY+18, lineWidth(), 9, 3, accent);
+    lcd.drawRoundRect(pad, batchY+18, lineWidth(), 9, 3, keyFill);
+    if (!status.empty()) {
+        label(pad, 26, status, light);
+        meter(fileY, "0 B", 0, accent);
+    }
+    overall(batch, 0);
+    lcd.endWrite();
+}
+
+void progress(const string& name, uint32_t done, uint32_t total, const Progress& batch) {
     refreshBattery();
     auto& lcd = M5Cardputer.Display;
     static unsigned last = 0;
-    // 先扩展到 64 位再乘 100，避免大文件计算溢出。空文件直接显示完成。
-    unsigned percent = total ? uint64_t(done)*100/total : 100;
+    const unsigned percent = total ? uint64_t(done)*100/total : 100;
     if (done && percent == last) return;
     last = percent;
     lcd.startWrite();
     if (!done) {
-        frame(title);
-        label(pad, 30, name, light);
-        lcd.drawRoundRect(pad, 82, lineWidth(), 14, 5, accent);
-        hint(txt::KeepCard());
+        lcd.fillRect(pad, 26, lineWidth(), rowHeight, bg);
+        label(pad, 26, name, light);
+        lcd.fillRect(pad+3, fileY+21, lineWidth()-6, 3, bg);
     }
-    // 发送或接收期间不读取按键，只刷新百分比、已传大小和进度条。
-    string amount = sizeLabel(done) + " / " + sizeLabel(total);
-    // 进度百分比紧靠进度条，和右上角常驻的电量分开。
-    lcd.fillRect(pad, 55, lineWidth(), 17, bg);
-    label(pad, 56, amount, muted);
-    rightLabel(56, std::to_string(percent)+"%", light);
-    int filled = (lineWidth()-6)*percent/100;
-    if (filled) lcd.fillRect(pad+3, 85, filled, 8, accent);
+    meter(fileY, sizeLabel(done) + " / " + sizeLabel(total), percent, accent);
+    if (done) overall(batch, done);
+    lcd.endWrite();
+}
+
+void fileCompleted(const Progress& batch) {
+    auto& lcd = M5Cardputer.Display;
+    lcd.startWrite();
+    if (batch.count > 1) completionCount(batch);
+    if (!batch.total) overall(batch, 0);
     lcd.endWrite();
 }
 }  // namespace ui

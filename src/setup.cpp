@@ -2,6 +2,7 @@
 
 #include "setup.h"
 #include "ui.h"
+#include "protocol.h"
 #include "i18n.h"
 #include <Preferences.h>
 #include <SD.h>
@@ -243,18 +244,24 @@ bool mountCard() {
     SPI.begin(40, 39, 14, 12);
     if (!SD.begin(12, SPI, 25000000)) return false;
     if (!SD.exists("/LocalSend") && !SD.mkdir("/LocalSend")) return false;
-    return SD.open("/LocalSend").isDirectory();
+    return SD.open("/LocalSend").isDirectory() && ls::initScratch();
 }
 
-string selectFile() {
+bool selectFiles(string& base, ls::PathList& selected) {
     string dir = "/";
+    auto failed = [&]() {
+        ui::notice(txt::TempError(), {dir}, true);
+        return false;
+    };
     size_t skip = 0;
-    // 一次只在内存中保留 24 个目录项。每批内容再由屏幕菜单按每页 5 行显示。
     constexpr size_t page = 24;
     while (true) {
         File folder = SD.open(dir.c_str());
-        if (!folder || !folder.isDirectory()) return {};
-        vector<string> items;
+        if (!folder || !folder.isDirectory()) {
+            ui::notice(txt::ReadingFolder(), {dir}, true);
+            return {};
+        }
+        vector<string> names;
         vector<bool> dirs;
         size_t seen = 0;
         for (;;) {
@@ -262,33 +269,61 @@ string selectFile() {
             if (!entry) break;
             string name(entry.name());
             if (name.empty() || name.front() == '.' || name == "System Volume Information") continue;
-            // 只给可见条目计数。多读一个条目，用它判断是否需要显示“下一页”。
             if (seen++ < skip) continue;
-            if (items.size() == page) break;
+            if (names.size() == page) break;
             dirs.push_back(entry.isDirectory());
-            items.push_back(dirs.back() ? "+ " + name : name);
+            names.push_back(std::move(name));
         }
         folder.close();
-        const int n = items.size();
-        if (seen > skip+page) items.push_back(txt::NextPage());
-        if (skip) items.push_back(txt::PreviousPage());
-        if (items.empty()) ui::notice(txt::EmptyFolder(), {dir});
-        int index = ui::choose(txt::Card() + string("  ") + dir, items);
-        if (index < 0) {
-            // 根目录返回表示放弃发送，子目录返回则退到上一级。
-            if (dir == "/") return {};
-            dir.resize(dir.rfind('/'));
-            if (dir.empty()) dir = "/";
-            skip = 0;
-        } else if (index >= n) {
-            if (index == n && seen > skip+page) skip += page;
-            else skip -= page;
-        } else {
-            string prefix = dir == "/" ? dir : dir + "/";
-            if (!dirs[index]) return prefix + items[index];
-            // 去掉菜单给目录加的“+ ”前缀，拼出 TF 卡上的真实路径。
-            dir = prefix + items[index].substr(2);
-            skip = 0;
+        base = dir == "/" ? dir : dir + "/";
+        const int n = names.size();
+        int cursor = 0;
+        // 每次翻页仅在内存中保存当前页勾选项对应的槽号。
+        vector<size_t> marks(n, string::npos);
+        for (size_t i=0; i<selected.slots(); ++i) {
+            string name;
+            if (!selected.read(i,name)) return failed();
+            auto it = std::find(names.begin(),names.end(),name);
+            if (it != names.end()) marks[it-names.begin()] = i;
+        }
+        // 勾选只保存在本层目录，翻页不丢失。空格只重绘菜单，不重新遍历 TF 卡。
+        while (true) {
+            vector<string> items;
+            for (int i = 0; i < n; ++i) {
+                bool marked = marks[i] != string::npos;
+                items.push_back(string(marked ? "[x] " : "[ ] ") + (dirs[i] ? "+ " : "") + names[i]);
+            }
+            if (seen > skip+page) items.push_back(txt::NextPage());
+            if (skip) items.push_back(txt::PreviousPage());
+            if (items.empty()) ui::notice(txt::EmptyFolder(), {dir});
+            int index = ui::fileMenu(txt::Card() + string("  ") + dir, items, cursor, n, selected.size());
+            if (index == -2) {
+                if (marks[cursor] != string::npos) {
+                    if (!selected.erase(marks[cursor])) return failed();
+                    marks[cursor] = string::npos;
+                } else {
+                    if (!ls::validPath(names[cursor])) { ui::notice(txt::BadName(), {names[cursor]}, true); continue; }
+                    marks[cursor] = selected.slots();
+                    if (!selected.add(names[cursor])) return failed();
+                }
+                continue;
+            }
+            if (index < 0) {
+                if (selected.size()) { selected.clear(); std::fill(marks.begin(), marks.end(), string::npos); continue; }
+                if (dir == "/") return {};
+                dir.resize(dir.rfind('/'));
+                if (dir.empty()) dir = "/";
+                skip = 0;
+            } else if (index >= n) {
+                if (index == n && seen > skip+page) skip += page;
+                else skip -= page;
+            } else if (selected.size()) return true;
+            else if (!dirs[index]) return selected.add(names[index]) || failed();
+            else {
+                dir = base + names[index];
+                skip = 0;
+            }
+            break;
         }
     }
 }

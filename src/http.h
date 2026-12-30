@@ -23,7 +23,7 @@ public:
     /// 逐段把正文交给 sink，累计不超过 limit 字节。回调返回 false 时停止读取。
     bool body(size_t limit, const std::function<bool(const char*, size_t)>& sink);
     /// 把长度受限的非空正文读入字符串，JSON 结构由协议层检查。
-    bool json(string& output);
+    bool json(string& output, size_t limit = maxJson);
 
     // 请求时填充方法、路径和查询参数，响应时填充状态码。
     string method, path, query;
@@ -41,6 +41,7 @@ private:
 
 /// 回复 HTTP 状态码和可选的 JSON 正文。
 bool reply(Channel& channel, int code, const string& json = {});
+bool replyHeader(Channel& channel, int code, size_t size);
 
 /// 只写 POST 请求头。调用方随后还需发送 size 字节的 JSON 或文件内容。
 bool post(Channel& channel, const string& host, const string& path, size_t size, bool file = false);

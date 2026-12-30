@@ -1,5 +1,6 @@
 #pragma once
 #include <string>
+#include "manifest.h"
 
 /// 读取语言偏好，首次启动或升级后尚未设置时显示选择界面。
 void initLanguage();
@@ -16,8 +17,8 @@ bool changeAlias(std::string& current, const std::string& id, bool secure);
 /// 挂载 TF 卡并检查接收目录 /LocalSend 是否可用。
 bool mountCard();
 
-/// 在 TF 卡上选择待发送的文件。返回卡内绝对路径，取消或打开目录失败时返回空串。
-std::string selectFile();
+/// 同一目录可勾选多个文件和文件夹。base 为带尾斜杠的卡内目录，selected 保存相对名称。
+bool selectFiles(std::string& base, ls::PathList& selected);
 
 /// 取消时区分原连接仍在和当前无网络，避免把正在使用的服务和附近设备清掉。
 enum class WifiResult { Unchanged, Connected, Offline };

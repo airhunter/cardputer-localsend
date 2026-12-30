@@ -114,18 +114,23 @@ bool Message::body(size_t remaining, const std::function<bool(const char*, size_
 }
 
 // 只有较小的 JSON 消息需要完整留在内存中，文件正文通过 body 的回调直接写卡。
-bool Message::json(string& output) {
+bool Message::json(string& output, size_t limit) {
     output.clear();
-    return body(maxJson, [&](const char* data, size_t n) {
+    if (!chunked && length <= limit) output.reserve(length);
+    return body(limit, [&](const char* data, size_t n) {
         output.append(data, n);
         return true;
     }) && !output.empty();
 }
 
 bool reply(Channel& channel, int code, const string& json) {
+    return replyHeader(channel, code, json.size()) && channel.send(json);
+}
+
+bool replyHeader(Channel& channel, int code, size_t size) {
     return channel.send("HTTP/1.1 " + std::to_string(code) + (code == 200 ? " OK" : " Error") +
         "\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: " +
-        std::to_string(json.size()) + "\r\n\r\n") && channel.send(json);
+        std::to_string(size) + "\r\n\r\n");
 }
 
 bool post(Channel& channel, const string& host, const string& path, size_t size, bool file) {

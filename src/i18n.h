@@ -130,7 +130,18 @@ inline constexpr Text Reinsert{"重新插卡后再开机", "Reinsert the card an
 inline constexpr Text NextPage{"[下一页]", "[Next page]"};
 inline constexpr Text PreviousPage{"[上一页]", "[Previous page]"};
 inline constexpr Text EmptyFolder{"空目录", "Empty folder"};
-inline constexpr Text KeepCard{"传输中，请勿拔卡", "Do not remove the SD card"};
+inline constexpr Text Pick{"勾选", "Mark"};
+inline constexpr Text ClearMarks{"清空", "Clear"};
+inline constexpr Text Marked{"已选 ", "Picked "};
+inline constexpr Text NoFiles{"未找到可发送的文件", "No files to send"};
+inline constexpr Text TempError{"无法读写清单，请检查 TF 卡", "Check SD card and free space"};
+inline constexpr Text PathLimit{"路径过长或目录超过 8 层", "Path too long or >8 folders"};
+inline constexpr Text FileList{"清单", "List"};
+inline constexpr Text BatchSize{" 个文件", " files"};
+inline constexpr Text Total{"总计", "Total"};
+inline constexpr Text ScanningFiles{"正在统计文件", "Counting files"};
+inline constexpr Text NoOverwrite{"重名文件自动改名", "Rename duplicates"};
+inline constexpr Text ReadingFolder{"无法读取目录", "Cannot read folder"};
 
 // 接收、发送与传输结果
 inline constexpr Text Receiving{"正在接收", "Receiving"};
@@ -140,8 +151,12 @@ inline constexpr Text PeerBusy{"对方正在传输", "Recipient is busy"};
 inline constexpr Text BadHash{"校验失败", "Checksum mismatch"};
 inline constexpr Text HttpError{"传输失败  HTTP ", "Transfer failed. HTTP "};
 inline constexpr Text Expired{"已超时，等待新文件", "Upload timed out"};
-inline constexpr Text SingleFile{"请发送单个普通文件", "Send one regular file"};
-inline constexpr Text Duplicate{"重名文件，请先改名", "File exists. Rename and retry"};
+inline constexpr Text InvalidBatch{"清单无效或超出大小限制", "Invalid or oversized list"};
+inline constexpr Text Duplicate{"目录冲突或重名过多", "Path conflict or too many copies"};
+inline constexpr Text BatchReceive{"接收文件？", "Receive files?"};
+inline constexpr Text BatchSend{"发送文件？", "Send files?"};
+inline constexpr Text Remains{"，未完成 ", ", incomplete "};
+inline constexpr Text Completed{"已完成 ", "Done "};
 inline constexpr Text ReceivePrompt{"是否接收文件？", "Receive file?"};
 inline constexpr Text Accept{"接收", "Accept"};
 inline constexpr Text Reject{"拒绝", "Reject"};
