@@ -4,6 +4,7 @@
 
 #include <Arduino.h>
 #include <Preferences.h>
+#include <inttypes.h>
 #include <lwip/sockets.h>
 #include <strings.h>
 
@@ -213,7 +214,7 @@ bool Connection::handshake(Identity& identity, bool client, const Peer* target) 
     int result = waitFor(remaining(9000), [&]{ return mbedtls_ssl_handshake(&ssl); });
     if (result == MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY) disconnected = true;
     if (result || peerHash.empty() || (target && strcasecmp(peerHash.c_str(), target->fingerprint.c_str()))) {
-        Serial.printf("TLS handshake or fingerprint failed: %d, heap %lu\n", result, ESP.getFreeHeap());
+        Serial.printf("TLS handshake or fingerprint failed: %d, heap %" PRIu32 "\n", result, ESP.getFreeHeap());
         return false;
     }
     tls = true;

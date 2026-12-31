@@ -7,6 +7,7 @@
 #include "i18n.h"
 
 #include <SD.h>
+#include <inttypes.h>
 #include <strings.h>
 
 namespace ls {
@@ -195,7 +196,7 @@ void Receiver::handle(Message& request, Connection& stream, IPAddress ip,
     const size_t count = batch.files.size();
     int result = dest.empty() ? 409 : save(request, file, dest, {saved, count, savedBytes, batch.files.total()});
     reply(stream, result);
-    Serial.printf("Receive status %d, %lu bytes\n", result, file.size);
+    Serial.printf("Receive status %d, %" PRIu32 " bytes\n", result, file.size);
     if (result != 200) {
         reset(result == 422 ? txt::BadHash() : result == 409 ? txt::Duplicate() :
               result == 403 ? txt::Cancelled() : txt::SaveFailed());
@@ -237,7 +238,7 @@ string uploadFile(Identity& identity, const Batch& batch, const Device& target, 
     }
     Message response(conn);
     if (!response.headers(true, 15000)) return txt::Unconfirmed();
-    Serial.printf("Send status %d, %lu bytes\n", response.status, sent);
+    Serial.printf("Send status %d, %" PRIu32 " bytes\n", response.status, sent);
     return response.status == 200 ? string{} : errorLabel(response.status);
 }
 

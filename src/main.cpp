@@ -5,6 +5,7 @@
 #include <NetworkServer.h>
 #include <NetworkUdp.h>
 #include <algorithm>
+#include <inttypes.h>
 #include <strings.h>
 #include "discovery.h"
 #include "setup.h"
@@ -222,7 +223,7 @@ void connect(bool saved) {
     // 组播失败只影响自动发现，TCP 服务仍可通过 IP 地址访问。
     if (!udp.beginMulticast(group, port)) receiver.event = txt::NoMulticast();
     else if (!announce(true)) receiver.event = txt::RetryAnnouncement();
-    Serial.printf("Ready: %s, %s:53317, free heap %lu\n", self.alias.c_str(),
+    Serial.printf("Ready: %s, %s:53317, free heap %" PRIu32 "\n", self.alias.c_str(),
                   WiFi.localIP().toString().c_str(), ESP.getFreeHeap());
     dirty = true;
 }
